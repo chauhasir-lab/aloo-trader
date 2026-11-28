@@ -755,10 +755,18 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
   const [showForm, setShowForm] = useState(false);
   const [showPopModal, setShowPopModal] = useState(false);
   const [popData, setPopData] = useState(null);
+  const [editDispatch, setEditDispatch] = useState(null);
   const [form, setForm] = useState({ gatepass_id: "", vehicle_number: "", driver_name: "", lot_details: [], date: today(), destination_party_id: "", mandi_id: "", cold_storage_id: "", total_expenses: 0, total_purchase_amount: 0, total_dispatch_weight: 0 });
   const [itemForm, setItemForm] = useState({ lot_number: "", purchase_bags: "", manual_weight_kg: "" });
 
-  const availableLots = purchases.filter(p => getRemainingBags(p, dispatches) > 0);
+  // Remaining bags: is truck ke apne loaded bags (edit mode) aur queue me daale bags ko hisaab me leke
+  const editingId = editDispatch ? editDispatch.id : null;
+  const getAvailable = (p) => {
+    const otherDispatches = dispatches.filter(d => d.id !== editingId);
+    const queued = form.lot_details.filter(l => l.lot_number === p.lot_id).reduce((sum, l) => sum + (parseFloat(l.purchase_bags) || 0), 0);
+    return getRemainingBags(p, otherDispatches) - queued;
+  };
+  const availableLots = purchases.filter(p => getAvailable(p) > 0);
 
   const selectedLotForItem = purchases.find(p => p.lot_id === itemForm.lot_number);
   const avgWeightPerBag = selectedLotForItem
@@ -774,7 +782,7 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
     const matchedPurchase = purchases.find(p => p.lot_id === itemForm.lot_number);
     if (!matchedPurchase) return alert("❌ Lot Selection Missing!");
     
-    const remaining = getRemainingBags(matchedPurchase, dispatches);
+    const remaining = getAvailable(matchedPurchase);
     const bagsToLoad = parseInt(itemForm.purchase_bags) || 0; 
 
     if (bagsToLoad > remaining) return alert(`Only ${remaining} bags available in this lot!`);
@@ -824,6 +832,29 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
     setItemForm({ lot_number: "", purchase_bags: "", manual_weight_kg: "" });
   };
 
+  const sumDetails = (details, key) => details.reduce((sum, item) => sum + (parseFloat(item[key]) || 0), 0);
+
+  const removeLotFromTruck = (idx) => {
+    setForm(p => {
+      const updated = p.lot_details.filter((_, i) => i !== idx);
+      return { ...p, lot_details: updated, total_purchase_amount: sumDetails(updated, "purchase_lot_value"), total_dispatch_weight: sumDetails(updated, "purchase_weight_kg") };
+    });
+  };
+
+  const editLotInTruck = (idx) => {
+    const l = form.lot_details[idx];
+    setItemForm({ lot_number: l.lot_number, purchase_bags: String(l.purchase_bags), manual_weight_kg: String(l.purchase_weight_kg) });
+    removeLotFromTruck(idx);
+  };
+
+  const openEditDispatch = (d) => {
+    const details = [...(d.lot_details || [])];
+    setEditDispatch(d);
+    setItemForm({ lot_number: "", purchase_bags: "", manual_weight_kg: "" });
+    setForm({ ...d, lot_details: details, total_purchase_amount: sumDetails(details, "purchase_lot_value"), total_dispatch_weight: sumDetails(details, "purchase_weight_kg") });
+    setShowForm(true);
+  };
+
   const triggerPopMsg = (dispatchObj) => { setPopData(dispatchObj); setShowPopModal(true); };
 
   const exportDispatchesCSV = () => {
@@ -841,6 +872,18 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
     if (!form.gatepass_id || !form.destination_party_id || !form.mandi_id || form.lot_details.length === 0) {
       return alert("❌ Complete the form with at least 1 Lot!");
     }
+    if (editDispatch) {
+      const editPayload = {
+        vehicle_number: form.vehicle_number,
+        driver_name: form.driver_name || "",
+        destination_party_id: form.destination_party_id,
+        mandi_id: form.mandi_id,
+        lot_details: form.lot_details
+      };
+      const ok = await opsD.editItem(editDispatch.id, editPayload);
+      if (ok) { setShowForm(false); setEditDispatch(null); }
+      return;
+    }
     const { total_purchase_amount, total_dispatch_weight, ...cleanPayload } = form;
     const storedObj = { ...cleanPayload, id: uid() };
     const result = await opsD.addItem(storedObj);
@@ -854,7 +897,7 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
     <div style={s.content}>
       <div style={{ ...s.rowBetween, marginBottom: 8 }}>
         <span style={{ fontWeight: 700, fontSize: 16 }}>Dispatches (Truck Dispatch)</span>
-        <button onClick={() => { setForm({ gatepass_id: "", vehicle_number: "", driver_name: "", lot_details: [], date: today(), destination_party_id: "", mandi_id: "", cold_storage_id: "", total_expenses: 0, total_purchase_amount: 0, total_dispatch_weight: 0 }); setShowForm(true); }} style={s.btn()}><Icon name="add" size={14} /> New Truck</button>
+        <button onClick={() => { setForm({ gatepass_id: "", vehicle_number: "", driver_name: "", lot_details: [], date: today(), destination_party_id: "", mandi_id: "", cold_storage_id: "", total_expenses: 0, total_purchase_amount: 0, total_dispatch_weight: 0 }); setEditDispatch(null); setItemForm({ lot_number: "", purchase_bags: "", manual_weight_kg: "" }); setShowForm(true); }} style={s.btn()}><Icon name="add" size={14} /> New Truck</button>
       </div>
       <button onClick={exportDispatchesCSV} style={{ ...s.btnSm(), width: "100%", marginBottom: 14, justifyContent: "center" }}>⬇️ Export CSV (by GP / Vehicle Number)</button>
 
@@ -879,6 +922,7 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
             </div>
             <div style={{ ...s.row, marginTop: 10 }}>
               <button onClick={() => triggerPopMsg({ ...d, total_purchase_amount: totalValueInTruck, total_dispatch_weight: totalWeightInTruck })} style={{ ...s.btnSm(clr.blue + "22", clr.blue), flex: 1 }}><Icon name="info" size={12} color={clr.blue} /> View Details Summary</button>
+              <button onClick={() => openEditDispatch(d)} style={{ ...s.btnSm(), flex: 1 }}><Icon name="edit" size={12} /> Edit</button>
               <button onClick={() => { if(window.confirm("🚨 Kya aap sach me ye Dispatch Entry delete karna chahte hain?")) opsD.deleteItem(d.id); }} style={{ ...s.btnSm(), color: clr.red }}><Icon name="trash" size={12} color={clr.red} /></button>
             </div>
           </div>
@@ -912,8 +956,8 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
         )}
       </Modal>
 
-      <Modal open={showForm} onClose={() => setShowForm(false)} title="New Dispatch Entry">
-        <Field label="Gatepass ID"><input style={s.input} value={form.gatepass_id} onChange={e => setForm({ ...form, gatepass_id: e.target.value })} /></Field>
+      <Modal open={showForm} onClose={() => setShowForm(false)} title={editDispatch ? "Edit Dispatch Entry" : "New Dispatch Entry"}>
+        <Field label="Gatepass ID"><input style={s.input} value={form.gatepass_id} onChange={e => setForm({ ...form, gatepass_id: e.target.value })} disabled={!!editDispatch} /></Field>
         <Field label="Vehicle Number"><input style={s.input} value={form.vehicle_number} onChange={e => setForm({ ...form, vehicle_number: e.target.value })} /></Field>
         <Field label="Destination Party"><select style={s.select} value={form.destination_party_id} onChange={e => setForm({ ...form, destination_party_id: e.target.value })}><option value="">Select Party</option>{parties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
         <Field label="Target Mandi"><select style={s.select} value={form.mandi_id} onChange={e => setForm({ ...form, mandi_id: e.target.value })}><option value="">Select Mandi</option>{mandis.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
@@ -933,14 +977,20 @@ const DispatchScreen = ({ dispatches, purchases, opsD, opsP, parties, mandis, va
           <div style={{ marginBottom: 10, fontSize: 13, background: clr.card2, padding: 10, borderRadius: 8 }}>
             <strong>Selected Lots Queue:</strong>
             {form.lot_details.map((l, i) => (
-              <div key={i} style={{ color: clr.green, marginTop: 4 }}>• Lot {l.lot_number} — {l.purchase_bags} Bags ({l.purchase_weight_kg} kg)</div>
+              <div key={i} style={{ ...s.rowBetween, color: clr.green, marginTop: 4 }}>
+                <span>• Lot {l.lot_number} — {l.purchase_bags} Bags ({l.purchase_weight_kg} kg)</span>
+                <span style={{ display: "flex", gap: 4 }}>
+                  <button onClick={() => editLotInTruck(i)} style={{ ...s.btnSm(), padding: "2px 6px", fontSize: "11px" }}>✏️</button>
+                  <button onClick={() => removeLotFromTruck(i)} style={{ ...s.btnSm(), padding: "2px 6px", fontSize: "11px", color: clr.red }}>🗑️</button>
+                </span>
+              </div>
             ))}
             <div style={{ borderTop: `1px dashed ${clr.border}`, marginTop: 6, paddingTop: 6, color: clr.accent }}>
               Current Running Load Value: <strong>₹{fmt(form.total_purchase_amount)}</strong>
             </div>
           </div>
         )}
-        <button onClick={save} style={{ ...s.btn() }}>Submit Dispatches</button>
+        <button onClick={save} style={{ ...s.btn() }}>{editDispatch ? "Update Dispatch" : "Submit Dispatches"}</button>
       </Modal>
     </div>
   );
@@ -1453,8 +1503,49 @@ const MasterSection = ({ title, items, fields, ops }) => {
   );
 };
 
-const MasterScreen = ({ varieties, gradings, coldStorages, mandis, parties, opsV, opsG, opsCS, opsM, opsPA }) => (
+const monthLabel = (d) => d ? new Date(d + "T00:00:00").toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : "";
+
+const SessionSection = ({ sessionList, activeSessionId, onSelect, onCreate }) => {
+  const [showForm, setShowForm] = useState(false);
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const [name, setName] = useState("");
+
+  const defaultName = () => { const y = parseInt(month.slice(0, 4)) || new Date().getFullYear(); return `${y}-${String(y + 1).slice(2)}`; };
+
+  const create = async () => {
+    if (!month) return alert("❌ Start month select karo!");
+    const finalName = name.trim() || defaultName();
+    if (!window.confirm(`Naya session "${finalName}" ${monthLabel(month + "-01")} se shuru hoga. Purana session safe rahega aur kabhi bhi Open karke edit kar sakte ho. Aage badhein?`)) return;
+    await onCreate(finalName, month + "-01");
+    setShowForm(false);
+    setName("");
+  };
+
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <div style={s.rowBetween}><span style={{ fontWeight: 700, fontSize: 15 }}>Sessions Registry</span><button onClick={() => setShowForm(true)} style={s.btnSm()}>+ New Session</button></div>
+      {[...sessionList].reverse().map(x => (
+        <div key={x.id} style={{ ...s.card2, margin: "6px 0", fontSize: 14, display: "flex", justifyContent: "space-between", alignItems: "center", borderLeft: x.id === activeSessionId ? `4px solid ${clr.accent}` : undefined }}>
+          <div>
+            <div style={{ fontWeight: 700 }}>{x.name}</div>
+            <div style={{ fontSize: 11, color: clr.muted }}>{x.start_date ? monthLabel(x.start_date) : "Shuruaat"} → {x.end_date ? monthLabel(x.end_date) : "Chalu"}</div>
+          </div>
+          {x.id === activeSessionId ? <Badge v="OPEN" color={clr.green} /> : <button onClick={() => onSelect(x.id)} style={s.btnSm()}>Open</button>}
+        </div>
+      ))}
+      <Modal open={showForm} onClose={() => setShowForm(false)} title="Start New Session">
+        <Field label="Session Name"><input style={s.input} value={name} placeholder={defaultName()} onChange={e => setName(e.target.value)} /></Field>
+        <Field label="Start Month"><input type="month" style={s.input} value={month} onChange={e => setMonth(e.target.value)} /></Field>
+        <div style={{ fontSize: 12, color: clr.muted, marginBottom: 12 }}>Purana session ka data delete nahi hoga. Naya session khali shuru hoga, aur purane session ko "Open" karke dekh ya edit kar sakte ho.</div>
+        <button onClick={create} style={s.btn()}>Start Session</button>
+      </Modal>
+    </div>
+  );
+};
+
+const MasterScreen = ({ sessionList, activeSessionId, onSelectSession, onCreateSession, varieties, gradings, coldStorages, mandis, parties, opsV, opsG, opsCS, opsM, opsPA }) => (
   <div style={s.content}>
+    <SessionSection sessionList={sessionList} activeSessionId={activeSessionId} onSelect={onSelectSession} onCreate={onCreateSession} />
     <MasterSection title="Potato Varieties" items={varieties} fields={[{ key: "name", label: "Variety Name" }]} ops={opsV} />
     <MasterSection title="Gradings Category" items={gradings} fields={[{ key: "name", label: "Grading Name" }]} ops={opsG} />
     <MasterSection title="Cold Storages Facility" items={coldStorages} fields={[{ key: "name", label: "Facility Name" }]} ops={opsCS} />
@@ -1466,20 +1557,52 @@ const MasterScreen = ({ varieties, gradings, coldStorages, mandis, parties, opsV
 // ===== CORE APP ARCHITECTURE =====
 export default function App() {
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [activeSessionId, setActiveSessionId] = useState(() => { try { return localStorage.getItem("aloo_active_session") || ""; } catch (e) { return ""; } });
   const varieties = useSupabaseTable("varieties");
   const gradings = useSupabaseTable("gradings");
   const coldStorages = useSupabaseTable("cold_storages");
   const mandis = useSupabaseTable("mandis");
   const parties = useSupabaseTable("parties");
-  const purchases = useSupabaseTable("purchases");
-  const dispatches = useSupabaseTable("dispatches");
-  const payments = useSupabaseTable("payments");
-  const coldPayments = useSupabaseTable("cold_payments");
+  const rawPurchases = useSupabaseTable("purchases");
+  const rawDispatches = useSupabaseTable("dispatches");
+  const rawPayments = useSupabaseTable("payments");
+  const rawColdPayments = useSupabaseTable("cold_payments");
+  const sessions = useSupabaseTable("sessions");
 
   const isGlobalLoading = 
     varieties.loading || gradings.loading || coldStorages.loading || 
-    mandis.loading || parties.loading || purchases.loading || 
-    dispatches.loading || payments.loading || coldPayments.loading;
+    mandis.loading || parties.loading || rawPurchases.loading || 
+    rawDispatches.loading || rawPayments.loading || rawColdPayments.loading || sessions.loading;
+
+  // ===== SESSION LOGIC (purane records bina session_id wale "s0" me gine jate hain) =====
+  const dayBefore = (dateStr) => new Date(new Date(dateStr).getTime() - 86400000).toISOString().slice(0, 10);
+  const realSessions = [...sessions.data].sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)));
+  const sessionList = [
+    { id: "s0", name: "Purana Data (Session 1)", start_date: null, end_date: realSessions[0] ? dayBefore(realSessions[0].start_date) : null },
+    ...realSessions
+  ];
+  const currentSessionId = sessionList.find(x => x.id === activeSessionId) ? activeSessionId : sessionList[sessionList.length - 1].id;
+
+  const selectSession = (id) => {
+    setActiveSessionId(id);
+    try { localStorage.setItem("aloo_active_session", id); } catch (e) {}
+  };
+
+  const createSession = async (name, startDate) => {
+    const prev = sessionList[sessionList.length - 1];
+    const created = await sessions.addItem({ id: uid(), name, start_date: startDate, end_date: null });
+    if (created) {
+      if (prev && prev.id !== "s0") await sessions.editItem(prev.id, { end_date: dayBefore(startDate) });
+      selectSession(created.id);
+    }
+  };
+
+  const inSession = (x) => (x.session_id || "s0") === currentSessionId;
+  const scopedOps = (ops) => ({ ...ops, data: ops.data.filter(inSession), addItem: (item) => ops.addItem({ ...item, session_id: currentSessionId }) });
+  const purchases = scopedOps(rawPurchases);
+  const dispatches = scopedOps(rawDispatches);
+  const payments = scopedOps(rawPayments);
+  const coldPayments = scopedOps(rawColdPayments);
 
   if (isGlobalLoading) {
     return (
@@ -1498,30 +1621,19 @@ export default function App() {
           <span style={{ fontWeight: 900, fontSize: 18, color: clr.accent, letterSpacing: 0.5 }}>🥔 JSN FARM</span>
           <span style={{ fontSize: 10, color: clr.muted, fontWeight: 600 }}>AlooTrader v5.8</span>
         </div>
-        <Badge v={activeTab.toUpperCase()} color={clr.blue} />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <select
+            value={currentSessionId}
+            onChange={e => selectSession(e.target.value)}
+            style={{ background: clr.card2, color: clr.accent, border: `1px solid ${clr.border}`, borderRadius: 6, padding: "4px 6px", fontSize: 12, fontWeight: 700, maxWidth: 110, outline: "none" }}
+          >
+            {sessionList.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+          <Badge v={activeTab.toUpperCase()} color={clr.blue} />
+        </div>
       </div>
 
       {activeTab === "dashboard" && <DashboardScreen purchases={purchases.data} dispatches={dispatches.data} payments={payments.data} mandis={mandis.data} parties={parties.data} varieties={varieties.data} gradings={gradings.data} coldStorages={coldStorages.data} coldPayments={coldPayments.data} />}
       {activeTab === "analytics" && <DispatchAnalyticsScreen dispatches={dispatches.data} parties={parties.data} coldStorages={coldStorages.data} purchases={purchases.data} payments={payments.data} coldPayments={coldPayments.data} mandis={mandis.data} />}
       {activeTab === "purchase" && <PurchaseScreen purchases={purchases.data} dispatches={dispatches.data} opsP={purchases} varieties={varieties.data} gradings={gradings.data} coldStorages={coldStorages.data} />}
-      {activeTab === "dispatch" && <DispatchScreen dispatches={dispatches.data} purchases={purchases.data} opsD={dispatches} opsP={purchases} parties={parties.data} mandis={mandis.data} varieties={varieties.data} gradings={gradings.data} />}
-      {activeTab === "sale" && <SaleScreen dispatches={dispatches.data} opsD={dispatches} parties={parties.data} mandis={mandis.data} />}
-      {activeTab === "payment" && <PaymentScreen dispatches={dispatches.data} purchases={purchases.data} payments={payments.data} opsPayment={payments} parties={parties.data} />}
-      {activeTab === "colddue" && <ColdStorageDueScreen purchases={purchases.data} dispatches={dispatches.data} coldStorages={coldStorages.data} coldPayments={coldPayments.data} opsColdPayment={coldPayments} />}
-      {activeTab === "pnl" && <PnLScreen dispatches={dispatches.data} parties={parties.data} mandis={mandis.data} />}
-      {activeTab === "master" && <MasterScreen varieties={varieties.data} gradings={gradings.data} coldStorages={coldStorages.data} mandis={mandis.data} parties={parties.data} opsV={varieties} opsG={gradings} opsCS={coldStorages} opsM={mandis} opsPA={parties} />}
-
-      <div style={s.navBar}>
-        <button onClick={() => setActiveTab("dashboard")} style={s.navItem(activeTab === "dashboard")}>📊</button>
-        <button onClick={() => setActiveTab("analytics")} style={s.navItem(activeTab === "analytics")}>🚚</button>
-        <button onClick={() => setActiveTab("purchase")} style={s.navItem(activeTab === "purchase")}>📥</button>
-        <button onClick={() => setActiveTab("dispatch")} style={s.navItem(activeTab === "dispatch")}>📤</button>
-        <button onClick={() => setActiveTab("sale")} style={s.navItem(activeTab === "sale")}>💰</button>
-        <button onClick={() => setActiveTab("payment")} style={s.navItem(activeTab === "payment")}>💳</button>
-        <button onClick={() => setActiveTab("colddue")} style={s.navItem(activeTab === "colddue")}>❄️</button>
-        <button onClick={() => setActiveTab("pnl")} style={s.navItem(activeTab === "pnl")}>📈</button>
-        <button onClick={() => setActiveTab("master")} style={s.navItem(activeTab === "master")}>⚙️</button>
-      </div>
-    </div>
-  );
-}
+      {activeTab === "dispatch" && <DispatchScreen dispatches={dispatches.data} purchases={purchases.data} opsD={dispatches} opsP={purchases} parties={parties.data} mandis={mandis.data} varieties={varieties.data} gradings={gradings.data} 
